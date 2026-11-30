@@ -1,0 +1,28 @@
+[Unit]
+Description=LC Hub captive portal redirect
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/local-chat-server/captive_portal.py
+Environment=LC_PORTAL_URL=http://192.168.4.1:18080/
+Environment=LC_CAPTIVE_BIND=0.0.0.0
+Environment=LC_CAPTIVE_PORT=80
+Restart=always
+RestartSec=2
+User=root
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=64M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
