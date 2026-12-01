@@ -136,8 +136,9 @@ update; `data/` is never wiped.
 The whiptail wizard (English-only in v0.1) walks through:
 
 - administrator account (login + password);
-- Wi-Fi access point (on/off, SSID, password, channel, country);
-- portal port (default 18080);
+- Wi-Fi access point (on/off, NetworkManager or dhcpcd, open or WPA2, SSID,
+  address, channel, country);
+- portal port (default 18080), captive portal and DNS/NAT options;
 - registration mode (open / closed);
 - start on boot or start manually;
 - optional USB root SSH key (insert a stick with `*.pub` keys, or let the
@@ -207,6 +208,7 @@ troubleshooting: [docs/PACKAGES.md](docs/PACKAGES.md).
 | `lc export [FILE]` | bundle `data/` + `app.env` for moving to another server (a `.sha256` is written too) |
 | `lc import FILE [--yes]` | restore an export on this server (checks the checksum, keeps a safety backup) |
 | `lc logs` | install log and service journal |
+| `lc doctor` | read-only environment/install diagnostics (`--json` for automation) |
 | `lc keys` | root SSH key manager and USB physical-key gate (list/add/new/remove) |
 | `lc uninstall` | remove the service; `data/` is kept (`--purge` removes everything) |
 | `lc version` | server version |
@@ -311,9 +313,11 @@ on the releases page.
 ## Status
 
 The server and web portal are the primary deliverable; the current version is
-shown by `lc version`. Hardware firmware is in early development. Known
-limitations of this release (access-point setup on NetworkManager, fresh installs
-only) are listed at the end of `docs/INSTALL.md`.
+shown by `lc version`. Hardware firmware is in early development. The installer
+now supports NetworkManager and dhcpcd, open and WPA2 access points, a dedicated
+captive portal and verified UI hashes. Remaining limitations (live RPi
+validation of the reworked network stack, fresh installs only) are listed at the
+end of `docs/INSTALL.md`.
 
 ## License
 

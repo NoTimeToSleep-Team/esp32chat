@@ -6,8 +6,7 @@ pkgdesc="Self-hosted local chat server with a web portal"
 arch=('x86_64')
 url="https://github.com/NoTimeToSleep-Team/esp32chat"
 license=('MIT')
-depends=('python' 'ca-certificates' 'curl' 'libnewt')
-optdepends=('hostapd: Wi-Fi access point' 'dnsmasq: Wi-Fi access point')
+depends=('python' 'ca-certificates' 'curl' 'libnewt' 'hostapd' 'dnsmasq' 'nftables' 'iw')
 install=local-chat.install
 options=('!strip' '!debug')
 

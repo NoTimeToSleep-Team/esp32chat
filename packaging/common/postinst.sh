@@ -94,6 +94,14 @@ while IFS='=' read -r key value; do
     merge_env "${key}" "${value}"
 done < <(python3 "${APP_ROOT}/setup/manifest.py" base_env)
 
+if ! grep -q '^AP_SECURITY=' "${ENV_FILE}"; then
+    if grep -q '^AP_PASSPHRASE=.\{8,\}' "${ENV_FILE}"; then
+        printf 'AP_SECURITY=wpa2\n' >> "${ENV_FILE}"
+    else
+        printf 'AP_SECURITY=open\n' >> "${ENV_FILE}"
+    fi
+fi
+
 while IFS='=' read -r key value; do
     [ -n "${key}" ] || continue
     merge_env "${key}" "${value}"
@@ -163,6 +171,8 @@ if has_systemd; then
         systemctl --no-pager --full status "${SERVICE_NAME}" >&2 || true
         die "the server did not answer on http://127.0.0.1:${PORT}/health — see: journalctl -u ${SERVICE_NAME} -n 50"
     fi
+    systemctl enable --now local-chat-backup.timer >/dev/null 2>&1 || \
+        warn "could not enable local-chat-backup.timer"
     log "service is running: http://127.0.0.1:${PORT}/health"
 else
     log "systemd is not available — running a one-off smoke check"

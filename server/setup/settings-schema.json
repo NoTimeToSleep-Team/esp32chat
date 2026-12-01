@@ -9,9 +9,15 @@
     "rsync",
     "whiptail",
     "ca-certificates",
-    "openssl"
+    "openssl",
+    "dnsmasq-base",
+    "hostapd",
+    "nftables",
+    "iw",
+    "rfkill"
   ],
   "base_env": {
+    "LC_INSTALL_CHANNEL": "curl",
     "LCS_PROFILE": "prod",
     "LCS_HOST": "0.0.0.0",
     "LCS_RELOAD": "false",
@@ -62,6 +68,33 @@
       "persist": true
     },
     {
+      "key": "AP_NET_BACKEND",
+      "section": "wifi",
+      "platform": "debian",
+      "label": "Network backend",
+      "type": "choice",
+      "choices": [
+        {"value": "auto", "label": "auto-detect NetworkManager or dhcpcd"},
+        {"value": "networkmanager", "label": "NetworkManager (nmcli)"},
+        {"value": "dhcpcd", "label": "dhcpcd + hostapd"}
+      ],
+      "default": "auto",
+      "persist": true
+    },
+    {
+      "key": "AP_SECURITY",
+      "section": "wifi",
+      "platform": "debian",
+      "label": "Wi-Fi security (open is allowed, but has no password)",
+      "type": "choice",
+      "choices": [
+        {"value": "open", "label": "open network (no password)"},
+        {"value": "wpa2", "label": "WPA2 password"}
+      ],
+      "default": "open",
+      "persist": true
+    },
+    {
       "key": "AP_SSID",
       "section": "wifi",
       "platform": "debian",
@@ -73,6 +106,16 @@
       "persist": true
     },
     {
+      "key": "AP_ADDRESS",
+      "section": "wifi",
+      "platform": "debian",
+      "label": "Access point IPv4 address",
+      "type": "text",
+      "default": "192.168.4.1",
+      "required": true,
+      "persist": true
+    },
+    {
       "key": "AP_PASSPHRASE",
       "section": "wifi",
       "platform": "debian",
@@ -80,7 +123,7 @@
       "type": "password",
       "minlen": 8,
       "maxlen": 63,
-      "required_if": "AP_ENABLED",
+      "required_if": "AP_SECURITY=wpa2",
       "confirm": true,
       "persist": true
     },
@@ -91,7 +134,7 @@
       "label": "Wi-Fi channel",
       "type": "choice",
       "choices": ["auto", "1", "6", "11"],
-      "default": "auto",
+      "default": "6",
       "persist": true
     },
     {
@@ -104,6 +147,43 @@
       "minlen": 2,
       "maxlen": 2,
       "required": true,
+      "persist": true
+    },
+    {
+      "key": "LC_AP_NAT",
+      "section": "wifi",
+      "platform": "debian",
+      "label": "Internet for AP clients",
+      "type": "choice",
+      "choices": [
+        {"value": "auto", "label": "auto: NAT when an uplink exists"},
+        {"value": "yes", "label": "always NAT"},
+        {"value": "no", "label": "portal only, no internet"}
+      ],
+      "default": "auto",
+      "persist": true
+    },
+    {
+      "key": "LC_CAPTIVE_PORTAL",
+      "section": "portal",
+      "platform": "debian",
+      "label": "Enable the captive portal on port 80",
+      "type": "bool",
+      "default": true,
+      "persist": true
+    },
+    {
+      "key": "LC_CAPTIVE_DNS",
+      "section": "portal",
+      "platform": "debian",
+      "label": "Captive DNS mode",
+      "type": "choice",
+      "choices": [
+        {"value": "wildcard", "label": "wildcard: every name points to the portal"},
+        {"value": "probe", "label": "only known captive-probe domains"},
+        {"value": "off", "label": "normal DNS"}
+      ],
+      "default": "wildcard",
       "persist": true
     },
     {

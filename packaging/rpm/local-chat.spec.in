@@ -15,6 +15,10 @@ Requires:       curl
 Requires:       newt
 Requires:       shadow-utils
 Requires:       systemd
+Requires:       hostapd
+Requires:       dnsmasq
+Requires:       nftables
+Requires:       iw
 
 %description
 Local Chat is an offline-first chat server for a private network: a FastAPI
@@ -43,9 +47,22 @@ fi
 
 %preun
 if [ "$1" -eq 0 ]; then
+    if [ -f /opt/local-chat-server/scripts/lc_network.py ]; then
+        python3 /opt/local-chat-server/scripts/lc_network.py remove >/dev/null 2>&1 || true
+    fi
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         systemctl stop local-chat-server >/dev/null 2>&1 || true
         systemctl disable local-chat-server >/dev/null 2>&1 || true
+        systemctl stop lc-captive-portal.service >/dev/null 2>&1 || true
+        systemctl disable lc-captive-portal.service >/dev/null 2>&1 || true
+        systemctl stop lc-hub-dnsmasq.service >/dev/null 2>&1 || true
+        systemctl disable lc-hub-dnsmasq.service >/dev/null 2>&1 || true
+        systemctl stop lc-hub-hostapd.service >/dev/null 2>&1 || true
+        systemctl disable lc-hub-hostapd.service >/dev/null 2>&1 || true
+        systemctl stop lc-hub-firewall.service >/dev/null 2>&1 || true
+        systemctl disable lc-hub-firewall.service >/dev/null 2>&1 || true
+        systemctl stop local-chat-backup.timer >/dev/null 2>&1 || true
+        systemctl disable local-chat-backup.timer >/dev/null 2>&1 || true
     fi
 fi
 
@@ -63,6 +80,12 @@ fi
 /usr/share/local-chat-server
 /usr/share/doc/local-chat
 /usr/lib/systemd/system/local-chat-server.service
+/usr/lib/systemd/system/local-chat-backup.service
+/usr/lib/systemd/system/local-chat-backup.timer
+/usr/lib/systemd/system/lc-captive-portal.service
+/usr/lib/systemd/system/lc-hub-dnsmasq.service
+/usr/lib/systemd/system/lc-hub-hostapd.service
+/usr/lib/systemd/system/lc-hub-firewall.service
 /usr/bin/lc
 
 %changelog

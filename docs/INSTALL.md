@@ -26,17 +26,19 @@ curl -fsSL https://github.com/NoTimeToSleep-Team/esp32chat/releases/latest/downl
 Run it as any regular user — `sudo` asks for the password once. The installer:
 
 - downloads the release tarball and verifies its sha256;
-- checks OS/architecture/Python/disk space, installs missing apt packages
-  (waits out busy apt locks, cleans stale locks, retries);
-- **asks the setup questions first** — administrator, Wi-Fi AP, port,
-  registration mode, autostart, optional USB root SSH key (its one-time code
-  rotates on each insertion; with `--preseed FILE` answers come from a file);
+- runs a read-only preflight (OS, architecture, Python, disk, NetworkManager or
+  dhcpcd, wireless interface, ports 53/67/80/18080, existing services, clock);
+  `--check` stops after this report;
+- installs missing apt packages (waits out busy apt locks, retries);
+- **asks the setup questions first** — administrator, Wi-Fi AP backend, open or
+  WPA2 network, SSID/address/channel, port, registration mode, autostart,
+  optional USB root SSH key (with `--preseed FILE` answers come from a file);
 - lays out `/opt/local-chat-server`, creates a venv, installs dependencies;
 - generates `app.env` with a random session secret, starts and enables the
   systemd service, waits for `/health`;
 - applies the answers: creates the administrator, sets the registration mode,
-  configures the access point, enables autostart, and enrolls the USB root key
-  when requested.
+  configures the access point through NetworkManager or dhcpcd, starts the
+  captive portal, enables autostart, and enrolls the USB root key when requested.
 
 Log: `/var/log/lc-install.log`. Re-running = update; `data/` is never wiped.
 
@@ -45,6 +47,7 @@ Options:
 ```bash
 LC_VERSION=0.1.0 curl -fsSL …/install.sh | sudo bash     # pin a version
 LC_TARBALL_URL=file:///tmp/lc-server-v0.1.0.tar.gz bash install.sh   # offline/custom
+curl -fsSL …/install.sh | sudo bash -s -- --check       # read-only preflight
 curl -fsSL …/install.sh | sudo bash -s -- --no-setup   # skip the wizard
 curl -fsSL …/install.sh | sudo bash -s -- --preseed ./preseed.txt   # wizard answers from a file
 ```
@@ -53,11 +56,11 @@ curl -fsSL …/install.sh | sudo bash -s -- --preseed ./preseed.txt   # wizard a
 
 Runs during the install, before the server is laid out — the answers decide
 how the server is installed, and cancelling (Esc) leaves the system untouched.
-Steps: administrator (login/password) → Wi-Fi access point (on/off, SSID,
-password, channel, country) → portal port (18080) → registration mode →
-**start on boot or start manually** → optional **USB root SSH key** → **start
-with an empty server or import data from an export file (path)** → summary →
-apply.
+Steps: administrator (login/password) → Wi-Fi access point (on/off,
+NetworkManager/dhcpcd, open/WPA2, SSID, address, channel, country) → portal
+port (18080) → captive portal/DNS/NAT options → registration mode → **start on
+boot or start manually** → optional **USB root SSH key** → **start with an
+empty server or import data from an export file (path)** → summary → apply.
 
 If the USB root key is enabled, insert the stick after the install. The stick
 becomes a physical gate: root SSH is open only while it is inserted, and its
@@ -68,6 +71,18 @@ one-time code rotates on each insertion so a copied marker becomes stale. See
 - Re-run: `sudo lc setup` (current values are offered as defaults).
 - Default administrator login is `admin`; the password is set in the wizard.
 - The session secret is generated automatically.
+
+## Verify after install
+
+`sudo lc doctor` is read-only. It reports the OS, disk, NetworkManager/dhcpcd,
+wireless interface, ports 53/67/80/18080, existing services, clock, database,
+install channel and the UI hashes from `manifest.json`. A hash mismatch means
+the installed `app.js`/`admin.html` do not belong to the same build; reinstall
+the matching release instead of mixing files from two builds.
+
+The browser shell is served with `Cache-Control: no-store`, and its static query
+string follows the server version, so an old cached `app.js` should not survive
+a normal release upgrade.
 
 ## Management
 
@@ -81,6 +96,9 @@ lc backup              archive data/ + app.env
 lc export [FILE]       bundle data/ + app.env for moving to another server
 lc import FILE [--yes] restore an export here (pre-import export to /var/backups)
 lc logs                install log + service journal
+lc doctor              read-only environment/install diagnostics (--json)
+lc network [apply|remove|status]
+                       manage the LC-Hub AP, DHCP/DNS, NAT and captive portal
 lc keys                root SSH / USB physical-key manager
 lc uninstall           remove (data kept); --purge removes everything
 lc version             version
@@ -117,14 +135,14 @@ bash server/scripts/make_release_tarball.sh
 
 ## Known limitations (v0.1, pre-release)
 
-- Verified on a real Raspberry Pi 5 (64-bit): one-command install → wizard →
-  health → admin login → update (data kept) → export/import between servers →
-  uninstall; plus a stress suite: missing or broken system packages, busy apt
-  locks, a blocked GitHub API, a wrong clock, concurrent installs and killed
-  installs.
-- The access point reuses the existing `configure_pi_ap_nat.sh` (dhcpcd-based):
-  on Bookworm with NetworkManager it may need manual tweaks (not verified on
-  real hardware).
+- The v0.1 release was verified on a real Raspberry Pi 5 (64-bit): one-command
+  install → wizard → health → admin login → update (data kept) → export/import
+  between servers → uninstall. The reworked installer adds NetworkManager and
+  dhcpcd backends, open AP, a dedicated captive portal and preflight; these
+  changes still need a live RPi 5 run.
+- The access point supports NetworkManager (`nmcli`) and dhcpcd + hostapd.
+  Open networks are allowed; WPA2 is optional. The AP address defaults to
+  `192.168.4.1/24`, DHCP to `.10–.254`.
 - Fresh installs only; migrating the legacy layout (`/home/gamecat/lc-server`)
   is not supported.
 - The wizard is English-only in v0.1.

@@ -43,15 +43,29 @@ find "${APP}" -type d -exec chmod 0755 {} +
 find "${APP}" -type f -exec chmod 0644 {} +
 chmod 0755 "${APP}/scripts/"*.sh "${APP}/setup/"*.sh
 
+# Same manifest as the release tarball, so package installs can also verify
+# the UI hashes and version.
+STAGE_VERSION="$(sed -n 's/^__version__ = "\([^"]*\)"/\1/p' "${SERVER}/app/version.py" | head -1)"
+STAGE_COMMIT="$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+python3 "${APP}/scripts/make_manifest.py" \
+    --root "${APP}" \
+    --output "${APP}/manifest.json" \
+    --version "${STAGE_VERSION}" \
+    --commit "${STAGE_COMMIT}" >/dev/null
+
 # Offline wheels + shared postinst helper
 install -d "${OUT}/usr/share/local-chat-server/wheels"
 cp "${WHEELS_DIR}/"*.whl "${OUT}/usr/share/local-chat-server/wheels/"
 chmod 0644 "${OUT}/usr/share/local-chat-server/wheels/"*.whl
 install -m 0755 "${HERE}/postinst.sh" "${OUT}/usr/share/local-chat-server/postinst.sh"
 
-# systemd unit + management CLI
-install -D -m 0644 "${SERVER}/systemd/local-chat-server.service" \
-    "${OUT}/usr/lib/systemd/system/local-chat-server.service"
+# systemd units + management CLI
+install -d "${OUT}/usr/lib/systemd/system"
+for unit in local-chat-server.service local-chat-backup.service local-chat-backup.timer \
+    lc-captive-portal.service lc-hub-dnsmasq.service lc-hub-hostapd.service \
+    lc-hub-firewall.service; do
+    install -m 0644 "${SERVER}/systemd/${unit}" "${OUT}/usr/lib/systemd/system/${unit}"
+done
 install -d "${OUT}/usr/bin"
 ln -s ../../opt/local-chat-server/scripts/lc.sh "${OUT}/usr/bin/lc"
 

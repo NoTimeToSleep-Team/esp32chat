@@ -5,8 +5,10 @@ Maintainer: Local Chat Team <280044855+NoTimeToSleep-Team@users.noreply.github.c
 Section: net
 Priority: optional
 Homepage: https://github.com/NoTimeToSleep-Team/esp32chat
-Depends: python3 (>= 3.10), python3-venv, curl, ca-certificates, whiptail
-Suggests: hostapd, dnsmasq, iptables-persistent, rsync
+Depends: python3 (>= 3.10), python3-venv, curl, ca-certificates, whiptail,
+ dnsmasq-base, hostapd, nftables, iw, rfkill
+Recommends: rsync
+Suggests: iptables-persistent
 Description: self-hosted local chat server with a web portal
  Local Chat is an offline-first chat server for a private network:
  a FastAPI backend, a mobile-first web portal, moderation tools and

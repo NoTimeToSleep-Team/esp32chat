@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import os
+import re
 import sys
 from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -235,7 +236,7 @@ def create_app() -> FastAPI:
             "frame-ancestors 'none'",
         )
         path = request.url.path
-        if path == "/admin" or path.startswith(
+        if path == "/" or path == "/admin" or path.startswith(
             (
                 "/auth/",
                 "/chat/",
@@ -422,7 +423,12 @@ def create_app() -> FastAPI:
     @app.get("/", tags=["meta"], response_class=HTMLResponse)
     async def root() -> HTMLResponse:
         template = Path(__file__).resolve().parent / "templates" / "index.html"
-        return HTMLResponse(content=template.read_text(encoding="utf-8"))
+        content = template.read_text(encoding="utf-8")
+        # Keep the shell uncached and make the static query string follow the
+        # server version.  A release that changes app.js/admin.html must not
+        # reuse an old browser cache entry.
+        content = re.sub(r"([?&]v=)[^\"'&]+", lambda match: match.group(1) + __version__, content)
+        return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
     @app.get("/admin", tags=["meta"], response_class=HTMLResponse)
     async def admin_page() -> HTMLResponse:

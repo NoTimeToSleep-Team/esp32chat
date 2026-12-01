@@ -1,0 +1,32 @@
+[Unit]
+Description=LC Hub hostapd (dhcpcd backend)
+Documentation=file:///opt/local-chat-server/README.md
+After=network.target dhcpcd.service
+Wants=dhcpcd.service
+ConditionPathExists=/etc/lc-hub/hostapd.conf
+
+[Service]
+Type=simple
+User=root
+Group=root
+RuntimeDirectory=lc-hub
+RuntimeDirectoryMode=0755
+ExecStart=/usr/sbin/hostapd /etc/lc-hub/hostapd.conf
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_PACKET
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+ReadWritePaths=/run/lc-hub
+MemoryMax=64M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

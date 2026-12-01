@@ -51,9 +51,22 @@ cat > "${R}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
+    if [ -f /opt/local-chat-server/scripts/lc_network.py ]; then
+        python3 /opt/local-chat-server/scripts/lc_network.py remove >/dev/null 2>&1 || true
+    fi
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         systemctl stop local-chat-server >/dev/null 2>&1 || true
         systemctl disable local-chat-server >/dev/null 2>&1 || true
+        systemctl stop lc-captive-portal.service >/dev/null 2>&1 || true
+        systemctl disable lc-captive-portal.service >/dev/null 2>&1 || true
+        systemctl stop lc-hub-dnsmasq.service >/dev/null 2>&1 || true
+        systemctl disable lc-hub-dnsmasq.service >/dev/null 2>&1 || true
+        systemctl stop lc-hub-hostapd.service >/dev/null 2>&1 || true
+        systemctl disable lc-hub-hostapd.service >/dev/null 2>&1 || true
+        systemctl stop lc-hub-firewall.service >/dev/null 2>&1 || true
+        systemctl disable lc-hub-firewall.service >/dev/null 2>&1 || true
+        systemctl stop local-chat-backup.timer >/dev/null 2>&1 || true
+        systemctl disable local-chat-backup.timer >/dev/null 2>&1 || true
     fi
 fi
 exit 0

@@ -11,6 +11,7 @@
 #   lc export     — bundle data/ + app.env for moving to another server
 #   lc import     — restore an export on this server (safety backup first)
 #   lc logs       — install log + service journal
+#   lc doctor     — read-only environment/install diagnostics
 #   lc keys       — root SSH key manager + USB physical-key gate
 #   lc uninstall  — stop and remove (data kept; --purge removes everything)
 #   lc version    — server version
@@ -138,20 +139,102 @@ cmd_update() {
     lc_log "downloading the new release…"
     LC_PKG_ROOT="$(lc_fetch_release "${LC_WORK}")"
 
+    local new_version current_version code_backup newer
+    new_version="$(sed -n 's/^__version__ = "\([^"]*\)"/\1/p' "${LC_PKG_ROOT}/server/app/version.py" | head -1 || true)"
+    current_version="$(cmd_version)"
+    if [[ -n "${new_version}" && -n "${current_version}" ]]; then
+        newer="$(printf '%s\n%s\n' "${new_version}" "${current_version}" | sort -V | tail -1)"
+        if [[ "${newer}" == "${current_version}" && "${new_version}" != "${current_version}" \
+            && "${LC_ALLOW_DOWNGRADE:-0}" != "1" ]]; then
+            echo "Refusing to downgrade ${current_version} -> ${new_version} (set LC_ALLOW_DOWNGRADE=1 to force)" >&2
+            exit 1
+        fi
+    fi
+
+    # Data + app.env snapshot first; it is the recovery point if the update
+    # starts a migration and then fails.
+    lc_log "creating a pre-update backup"
+    cmd_backup >/dev/null
+
+    code_backup=""
+    if [[ -d "${APP_ROOT}/app" ]]; then
+        mkdir -p /var/backups
+        code_backup="/var/backups/lc-update-code-$(date +%Y%m%d-%H%M%S).tar.gz"
+        lc_log "saving the current code to ${code_backup}"
+        local code_paths=(app migrations scripts systemd setup pyproject.toml config/app.env)
+        [[ -f "${APP_ROOT}/manifest.json" ]] && code_paths+=(manifest.json)
+        tar -czf "${code_backup}" -C "${APP_ROOT}" "${code_paths[@]}" 2>/dev/null || true
+        if [[ ! -s "${code_backup}" ]]; then
+            code_backup=""
+        fi
+    fi
+
     lc_log "updating the code (data/ and app.env are preserved)"
-    SOURCE_ROOT="${LC_PKG_ROOT}/server" \
-        bash "${LC_PKG_ROOT}/server/scripts/install_pi.sh" --no-setup
+    if ! SOURCE_ROOT="${LC_PKG_ROOT}/server" \
+        bash "${LC_PKG_ROOT}/server/scripts/install_pi.sh" --no-setup; then
+        if [[ -n "${code_backup}" && -f "${code_backup}" ]]; then
+            echo "Update failed — restoring the previous code from ${code_backup}" >&2
+            tar -xzf "${code_backup}" -C "${APP_ROOT}" 2>/dev/null || true
+            systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
+        fi
+        echo "Update failed. Data backup: see ${APP_ROOT}/data/backups/lc-backup-*" >&2
+        exit 1
+    fi
     lc_log "update complete: $(cmd_version)"
 }
 
 cmd_backup() {
     require_root backup
-    local stamp out
+    local stamp out tmpdir db archive
     stamp="$(date +%Y%m%d-%H%M%S)"
     mkdir -p "${APP_ROOT}/data/backups"
     out="${APP_ROOT}/data/backups/lc-backup-${stamp}.tar.gz"
-    tar -czf "${out}" -C "${APP_ROOT}" data config/app.env 2>/dev/null \
-        || tar -czf "${out}" -C "${APP_ROOT}" data
+    tmpdir="$(mktemp -d)"
+    archive="${tmpdir}/backup.tar"
+    db="${APP_ROOT}/data/sqlite/local_chat.db"
+    trap 'rm -rf "${tmpdir}"' RETURN
+
+    # A plain tar of a live SQLite database can capture a half-written WAL.
+    # Use the SQLite backup API for a consistent snapshot, then put that file
+    # into the archive instead of the live database.
+    if [[ -f "${db}" ]]; then
+        mkdir -p "${tmpdir}/data/sqlite"
+        python3 - "${db}" "${tmpdir}/data/sqlite/local_chat.db" <<'PY'
+import sqlite3
+import sys
+
+source = sqlite3.connect(sys.argv[1])
+target = sqlite3.connect(sys.argv[2])
+try:
+    source.backup(target)
+finally:
+    target.close()
+    source.close()
+PY
+    fi
+
+    # The output archive lives inside data/backups; exclude the whole
+    # directory so tar never tries to archive the file it is writing.
+    tar -cf "${archive}" -C "${APP_ROOT}" \
+        --exclude='data/backups' --exclude='data/logs' --exclude='data/incidents' \
+        --exclude='data/sqlite/local_chat.db*' \
+        data 2>/dev/null || true
+    if [[ -f "${APP_ROOT}/config/app.env" ]]; then
+        tar -rf "${archive}" -C "${APP_ROOT}" config/app.env 2>/dev/null || true
+    fi
+    if [[ -f "${tmpdir}/data/sqlite/local_chat.db" ]]; then
+        tar -rf "${archive}" -C "${tmpdir}" data/sqlite/local_chat.db 2>/dev/null || true
+    fi
+    if [[ ! -s "${archive}" ]]; then
+        rm -f "${archive}" "${out}"
+        echo "Backup source data is empty" >&2
+        exit 1
+    fi
+    gzip -c "${archive}" > "${out}" || {
+        rm -f "${out}"
+        echo "Backup compression failed" >&2
+        exit 1
+    }
     if ! tar -tzf "${out}" >/dev/null 2>&1; then
         rm -f "${out}"
         echo "Backup verification failed; archive removed" >&2
@@ -161,6 +244,8 @@ cmd_backup() {
     # Keep the seven newest nightly archives; older ones are rotated out.
     ls -1t "${APP_ROOT}/data/backups"/lc-backup-*.tar.gz 2>/dev/null \
         | tail -n +8 | xargs -r rm -f --
+    trap - RETURN
+    rm -rf "${tmpdir}"
     echo "Backup created: ${out}"
 }
 
@@ -237,7 +322,7 @@ cmd_export() {
 
 cmd_import() {
     require_root import
-    local src="" assume_yes=0 arg listing info_ver newer="" pre stopped=0 tmp ok=1
+    local src="" assume_yes=0 arg listing info_ver newer="" pre stopped=0 tmp ok=1 old_data=""
     for arg in "$@"; do
         case "${arg}" in
             --yes) assume_yes=1 ;;
@@ -296,19 +381,32 @@ cmd_import() {
     fi
 
     tmp="$(mktemp -d)"
+    old_data=""
     if ! tar -xzf "${src}" -C "${tmp}"; then
         ok=0
     elif [[ ! -d "${tmp}/data" ]]; then
         ok=0
     else
-        rm -rf "${APP_ROOT}/data"
-        mv "${tmp}/data" "${APP_ROOT}/data"
-        if [[ -f "${tmp}/config/app.env" ]]; then
-            install -m 0600 -o root -g root "${tmp}/config/app.env" "${APP_ROOT}/config/app.env"
+        old_data="${APP_ROOT}/data.import-old-$(date +%Y%m%d-%H%M%S)"
+        if ! mv "${APP_ROOT}/data" "${old_data}"; then
+            ok=0
+        elif ! mv "${tmp}/data" "${APP_ROOT}/data"; then
+            mv "${old_data}" "${APP_ROOT}/data" 2>/dev/null || true
+            old_data=""
+            ok=0
+        else
+            if [[ -f "${tmp}/config/app.env" ]]; then
+                install -m 0600 -o root -g root "${tmp}/config/app.env" "${APP_ROOT}/config/app.env"
+            fi
+            chown -R "${APP_USER}:${APP_GROUP}" "${APP_ROOT}/data" 2>/dev/null || true
         fi
-        chown -R "${APP_USER}:${APP_GROUP}" "${APP_ROOT}/data" 2>/dev/null || true
     fi
     rm -rf "${tmp}"
+    if [[ "${ok}" == "1" && -n "${old_data}" ]]; then
+        rm -rf "${old_data}"
+    elif [[ -n "${old_data}" && -d "${old_data}" && ! -d "${APP_ROOT}/data" ]]; then
+        mv "${old_data}" "${APP_ROOT}/data" 2>/dev/null || true
+    fi
 
     if [[ "${stopped}" == "1" || "${ok}" == "1" ]]; then
         systemctl start "${SERVICE_NAME}" 2>/dev/null || true
@@ -344,6 +442,20 @@ cmd_logs() {
     else
         tail -n 100 "${APP_ROOT}/data/logs/smoke-server.log" 2>/dev/null || echo "(no log)"
     fi
+}
+
+cmd_doctor() {
+    require_root doctor
+    local py="${APP_ROOT}/.venv/bin/python"
+    [[ -x "${py}" ]] || py="python3"
+    exec "${py}" "${APP_ROOT}/scripts/lc_preflight.py" --mode doctor "$@"
+}
+
+cmd_network() {
+    require_root network
+    local py="${APP_ROOT}/.venv/bin/python"
+    [[ -x "${py}" ]] || py="python3"
+    exec "${py}" "${APP_ROOT}/scripts/lc_network.py" "$@"
 }
 
 cmd_keys() {
@@ -392,12 +504,31 @@ cmd_uninstall() {
     read -r -p "Are you sure? Type yes: " answer
     [[ "${answer}" == "yes" ]] || { echo "Cancelled"; exit 0; }
 
+    # Stop the optional network/portal units before removing their files. The
+    # network helper also removes the NM profile/dhcpcd block and firewall
+    # rules it owns.
+    local py="${APP_ROOT}/.venv/bin/python"
+    [[ -x "${py}" ]] || py="python3"
+    if [[ -f "${APP_ROOT}/scripts/lc_network.py" ]]; then
+        "${py}" "${APP_ROOT}/scripts/lc_network.py" remove >/dev/null 2>&1 || true
+    fi
     if systemd_ok; then
         systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
         systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
         systemctl stop 'lc-usb-key@*' 2>/dev/null || true
+        systemctl disable --now local-chat-backup.timer 2>/dev/null || true
+        systemctl disable --now lc-captive-portal.service 2>/dev/null || true
+        systemctl disable --now lc-hub-dnsmasq.service 2>/dev/null || true
+        systemctl disable --now lc-hub-hostapd.service 2>/dev/null || true
+        systemctl disable --now lc-hub-firewall.service 2>/dev/null || true
     fi
     rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
+    rm -f /etc/systemd/system/local-chat-backup.service \
+        /etc/systemd/system/local-chat-backup.timer \
+        /etc/systemd/system/lc-captive-portal.service \
+        /etc/systemd/system/lc-hub-dnsmasq.service \
+        /etc/systemd/system/lc-hub-hostapd.service \
+        /etc/systemd/system/lc-hub-firewall.service
     rm -f /usr/local/bin/lc
     # The USB root-key gate is code-owned: leaving its unit/rule/symlink behind
     # after the application is removed creates a dangling management surface.
@@ -418,8 +549,8 @@ cmd_uninstall() {
             rm -rf "${old}"
         done
         rm -rf "${APP_ROOT}"
-        rm -rf /etc/lc-root-key
-        rm -f "${INSTALL_LOG}"
+        rm -rf /etc/lc-root-key /etc/lc-hub
+        rm -f /etc/sysctl.d/99-lc-hub.conf "${INSTALL_LOG}"
         if id -u "${APP_USER}" >/dev/null 2>&1; then
             userdel "${APP_USER}" 2>/dev/null || true
         fi
@@ -462,6 +593,10 @@ Commands:
                           (checks the .sha256 if present; exports the current
                           data to /var/backups first when it is not empty). (sudo)
   logs                    Show the install log and the last 100 service log lines.
+  doctor                  Read-only environment/install diagnostics. (sudo)
+                          --json  machine-readable report
+  network [apply|remove|status]
+                          Manage the LC-Hub access point and captive network. (sudo)
   keys                    Open the root SSH key manager (USB physical-key gate). (sudo)
   uninstall               Stop and remove the server code; data is kept. (sudo)
   uninstall --purge       Also delete data and settings — irreversible. (sudo)
@@ -490,6 +625,8 @@ case "${1:-}" in
     export) shift; cmd_export "$@" ;;
     import) shift; cmd_import "$@" ;;
     logs) cmd_logs ;;
+    doctor) shift; cmd_doctor "$@" ;;
+    network) shift; cmd_network "$@" ;;
     keys) shift; cmd_keys "$@" ;;
     uninstall) cmd_uninstall "${2:-}" ;;
     version) cmd_version ;;

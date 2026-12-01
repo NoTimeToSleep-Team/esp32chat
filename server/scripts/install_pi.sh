@@ -6,8 +6,9 @@
 # manifest.py. Re-running the engine = update; data/ and app.env are preserved.
 #
 # Usage:
-#   sudo bash install_pi.sh [--no-setup] [--preseed FILE]
-#   --no-setup  do not run the setup wizard after installing
+#   sudo bash install_pi.sh [--check] [--no-setup] [--preseed FILE]
+#   --check      read-only preflight only; do not install
+#   --no-setup   do not run the setup wizard after installing
 #   --preseed F  take wizard values from a KEY=VALUE file
 set -euo pipefail
 
@@ -19,6 +20,7 @@ VENV_PATH="${APP_ROOT}/.venv"
 ENV_FILE="${APP_ROOT}/config/app.env"
 INSTALL_LOG="/var/log/lc-install.log"
 SKIP_SETUP=0
+CHECK_ONLY=0
 PRESEED_FILE=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +31,8 @@ MANIFEST_PY="${SETUP_DIR}/manifest.py"
 usage() {
     cat <<EOF
 Install/update Local Chat Server (v0.1)
-  sudo bash install_pi.sh [--no-setup] [--preseed FILE]
+  sudo bash install_pi.sh [--check] [--no-setup] [--preseed FILE]
+  --check      read-only preflight only; do not install
   --no-setup   do not run the setup wizard after installing
   --preseed F  take wizard values from a KEY=VALUE file
 EOF
@@ -37,6 +40,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --check) CHECK_ONLY=1; shift ;;
         --no-setup) SKIP_SETUP=1; shift ;;
         --preseed) PRESEED_FILE="${2:?path required after --preseed}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -53,6 +57,30 @@ die() { log "ERROR: $*"; exit 1; }
 
 [[ "${EUID}" -eq 0 ]] || die "root required: sudo bash $0"
 [[ -f "${MANIFEST_PY}" ]] || die "manifest not found: ${MANIFEST_PY}"
+
+run_preflight() {
+    local mode="$1"
+    if ! command -v python3 >/dev/null 2>&1; then
+        if [[ "${CHECK_ONLY}" == "1" ]]; then
+            die "python3 is required for --check"
+        fi
+        log "preflight skipped: python3 is not installed yet"
+        return 0
+    fi
+    if [[ -f "${SOURCE_ROOT}/scripts/lc_preflight.py" ]]; then
+        log "running read-only preflight (${mode})"
+        python3 "${SOURCE_ROOT}/scripts/lc_preflight.py" --mode "${mode}" \
+            || die "preflight failed. Fix the failures above and re-run. No changes were made."
+    fi
+}
+
+if [[ "${CHECK_ONLY}" == "1" ]]; then
+    CHECK_MODE="install"
+    [[ -f "${ENV_FILE}" ]] && CHECK_MODE="update"
+    run_preflight "${CHECK_MODE}"
+    log "preflight complete; nothing was changed"
+    exit 0
+fi
 
 # Only one install/update at a time: a second run would fight over the same
 # files (rsync, pip, app.env) and can corrupt the virtualenv.
@@ -128,8 +156,6 @@ apt_wait() {
     local i
     for i in $(seq 1 60); do
         if apt_lock_stale; then
-            rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock \
-                /var/lib/apt/lists/lock /var/cache/apt/archives/lock 2>/dev/null || true
             return 0
         fi
         log "apt is busy with another process (attempt ${i}/60) — waiting 5s"
@@ -152,11 +178,6 @@ apt_run() {
         if DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 "$@"; then
             return 0
         fi
-        # A half-upgraded package family (e.g. python3.13 vs libpython3.13)
-        # blocks every install with unmet dependencies — let apt settle it.
-        if DEBIAN_FRONTEND=noninteractive apt-get -y --fix-broken install >/dev/null 2>&1; then
-            log "apt dependencies settled (--fix-broken)"
-        fi
         log "apt-get $* — attempt ${attempt} failed, retrying in 5s"
         sleep 5
     done
@@ -177,6 +198,18 @@ fi
 log "installing packages: ${PACKAGES}"
 # shellcheck disable=SC2086
 apt_run install ${PACKAGES}
+
+# If python3 was missing, only the bootstrap set above was installed.  Read
+# the real manifest now and install the AP/portal packages too.
+if command -v python3 >/dev/null 2>&1; then
+    MANIFEST_PACKAGES="$(python3 "${MANIFEST_PY}" apt_packages)"
+    if [[ "${MANIFEST_PACKAGES}" != "${PACKAGES}" ]]; then
+        log "installing manifest packages: ${MANIFEST_PACKAGES}"
+        # shellcheck disable=SC2086
+        apt_run install ${MANIFEST_PACKAGES}
+        PACKAGES="${MANIFEST_PACKAGES}"
+    fi
+fi
 
 # ---- self-heal: packages that are "installed" but actually broken ----
 # A manually deleted binary (or a botched upgrade) leaves dpkg thinking the
@@ -242,6 +275,36 @@ fi
 python3 -c 'import sys; p = sys.argv[1].split("."); sys.exit(0 if sys.version_info >= (int(p[0]), int(p[1]) if len(p) > 1 else 0) else 1)' "${MIN_PYTHON}" \
     || die "Python >= ${MIN_PYTHON} required, but $(python3 -V 2>&1) is installed. Upgrade the OS."
 
+PREFLIGHT_MODE="install"
+[[ -f "${ENV_FILE}" ]] && PREFLIGHT_MODE="update"
+run_preflight "${PREFLIGHT_MODE}"
+
+if [[ -f "${ENV_FILE}" ]]; then
+    EXISTING_CHANNEL="$(sed -n 's/^LC_INSTALL_CHANNEL=//p' "${ENV_FILE}" | tail -1 || true)"
+    if [[ -n "${EXISTING_CHANNEL}" && "${EXISTING_CHANNEL}" != "curl" ]]; then
+        die "this install is managed by ${EXISTING_CHANNEL}; use apt/dnf/pacman (or remove it before a curl install)"
+    fi
+fi
+
+CODE_BACKUP=""
+if [[ "${PREFLIGHT_MODE}" == "update" && -d "${APP_ROOT}/app" ]]; then
+    mkdir -p /var/backups
+    CODE_BACKUP="/var/backups/lc-install-code-$(date +%Y%m%d-%H%M%S).tar.gz"
+    CODE_PATHS=(app migrations scripts systemd setup pyproject.toml config/app.env)
+    [[ -f "${APP_ROOT}/manifest.json" ]] && CODE_PATHS+=(manifest.json)
+    if tar -czf "${CODE_BACKUP}" -C "${APP_ROOT}" "${CODE_PATHS[@]}" 2>/dev/null; then
+        log "code backup: ${CODE_BACKUP}"
+        trap 'status=$?; if [[ ${status} -ne 0 && -n "${CODE_BACKUP}" && -f "${CODE_BACKUP}" ]]; then
+            log "install failed — restoring the previous code from ${CODE_BACKUP}"
+            tar -xzf "${CODE_BACKUP}" -C "${APP_ROOT}" 2>/dev/null || true
+            systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
+        fi; exit ${status}' EXIT
+    else
+        CODE_BACKUP=""
+        log "WARNING: could not create a code backup; continuing"
+    fi
+fi
+
 # ---- setup (collect) — BEFORE the install: the answers decide how we install,
 # and a cancelled wizard leaves the system untouched ----
 WIZARD_RAN=0
@@ -305,6 +368,20 @@ if [[ -f "${SOURCE_ROOT}/README.md" ]]; then
     install -m 0644 "${SOURCE_ROOT}/README.md" "${APP_ROOT}/README.md"
 fi
 
+# A release archive carries a verified manifest; a local-tree install builds
+# one from the copied files.  `lc doctor` compares the hashes later.
+if [[ -f "${SOURCE_ROOT}/manifest.json" ]]; then
+    install -m 0644 "${SOURCE_ROOT}/manifest.json" "${APP_ROOT}/manifest.json"
+elif [[ -f "${SOURCE_ROOT}/scripts/make_manifest.py" ]]; then
+    MANIFEST_VERSION="$(sed -n 's/^__version__ = "\([^"]*\)"/\1/p' "${APP_ROOT}/app/version.py" | head -1 || true)"
+    python3 "${SOURCE_ROOT}/scripts/make_manifest.py" \
+        --root "${APP_ROOT}" \
+        --output "${APP_ROOT}/manifest.json" \
+        --version "${MANIFEST_VERSION:-unknown}" \
+        --commit "${LC_GIT_COMMIT:-unknown}" >/dev/null \
+        || log "WARNING: could not create manifest.json"
+fi
+
 for d in sqlite media avatars uploads rfid backups logs incidents; do
     mkdir -p "${APP_ROOT}/data/${d}"
 done
@@ -350,6 +427,16 @@ while IFS='=' read -r key value; do
     merge_env "${key}" "${value}"
 done < <(python3 "${MANIFEST_PY}" base_env)
 
+# Old installs only had AP_PASSPHRASE.  Do not turn their WPA2 AP into an
+# open network just because AP_SECURITY is a new key.
+if ! grep -q '^AP_SECURITY=' "${ENV_FILE}"; then
+    if grep -q '^AP_PASSPHRASE=.\{8,\}' "${ENV_FILE}"; then
+        echo "AP_SECURITY=wpa2" >> "${ENV_FILE}"
+    else
+        echo "AP_SECURITY=open" >> "${ENV_FILE}"
+    fi
+fi
+
 while IFS='=' read -r key value; do
     [[ -n "${key}" ]] || continue
     merge_env "${key}" "${value}"
@@ -383,9 +470,18 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
         "/etc/systemd/system/local-chat-backup.service"
     install -m 0644 "${SOURCE_ROOT}/systemd/local-chat-backup.timer" \
         "/etc/systemd/system/local-chat-backup.timer"
+    for unit in lc-hub-dnsmasq.service lc-hub-hostapd.service \
+        lc-hub-firewall.service lc-captive-portal.service; do
+        install -m 0644 "${SOURCE_ROOT}/systemd/${unit}" \
+            "/etc/systemd/system/${unit}"
+    done
     systemctl daemon-reload
     # A runtime mask (/run/systemd/system) would still block the start.
     systemctl unmask "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet lc-captive-portal.service; then
+        systemctl restart lc-captive-portal.service || \
+            log "WARNING: could not restart lc-captive-portal.service"
+    fi
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
         systemctl restart "${SERVICE_NAME}"
     else
@@ -452,6 +548,7 @@ if [[ "${SYSTEMD_OK}" == "1" ]]; then
 fi
 
 # ---- lc command ----
+chmod 0755 "${APP_ROOT}/scripts/"*.sh "${APP_ROOT}/setup/"*.sh 2>/dev/null || true
 ln -sfn "${APP_ROOT}/scripts/lc.sh" /usr/local/bin/lc
 chmod 0750 "${APP_ROOT}/scripts/lc-operator.sh"
 chmod 0750 "${APP_ROOT}/scripts/lc-usb-key.py"

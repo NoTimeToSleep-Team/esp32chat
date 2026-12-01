@@ -206,10 +206,37 @@ while IFS=$'\x1f' read -r key type section label default choices required_if con
     esac
 done < <(python3 "${MANIFEST_PY}" fields en "${PLATFORM}")
 
-# ---- cross-check: AP enabled -> a valid Wi-Fi password is required ----
+# ---- cross-check: AP security / address ----
+# Existing app.env files from before AP_SECURITY existed keep working: a
+# non-empty old password means WPA2, an empty one means open.
+if [[ -z "$(current_env_value AP_SECURITY)" && -n "$(current_env_value AP_PASSPHRASE)" ]]; then
+    set_val AP_SECURITY "wpa2"
+fi
+
 if bool_yes "$(val AP_ENABLED)"; then
-    err="$(validate AP_PASSPHRASE "$(val AP_PASSPHRASE)")" \
-        || fail "the access point is enabled, but the Wi-Fi password is invalid: ${err}"
+    case "$(val AP_SECURITY)" in
+        open)
+            set_val AP_PASSPHRASE ""
+            ;;
+        wpa2)
+            err="$(validate AP_PASSPHRASE "$(val AP_PASSPHRASE)")" \
+                || fail "WPA2 is selected, but the Wi-Fi password is invalid: ${err}"
+            ;;
+        *)
+            fail "unknown AP security mode: $(val AP_SECURITY)"
+            ;;
+    esac
+    AP_ADDRESS_VALUE="$(val AP_ADDRESS)"
+    [[ -n "${AP_ADDRESS_VALUE}" ]] || fail "the access point IPv4 address is empty"
+    python3 - "${AP_ADDRESS_VALUE}" <<'PY' \
+        || fail "invalid access point IPv4 address: ${AP_ADDRESS_VALUE}"
+import ipaddress
+import sys
+try:
+    ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+PY
 fi
 
 # ---- cross-check: import mode -> the export file must exist and look right ----
@@ -259,6 +286,10 @@ while IFS=$'\x1f' read -r key type section label default choices required_if con
     [[ -n "${value}" ]] || continue
     python3 "${MANIFEST_PY}" set-env "${ENV_FILE}" "${key}" "${value}"
 done < <(python3 "${MANIFEST_PY}" fields en "${PLATFORM}")
+# An open network must not keep a stale password from an earlier WPA2 setup.
+if bool_yes "$(val AP_ENABLED)" && [[ "$(val AP_SECURITY)" == "open" ]]; then
+    sed -i '/^AP_PASSPHRASE=/d' "${ENV_FILE}" 2>/dev/null || true
+fi
 chmod 600 "${ENV_FILE}"
 
 # The install runs between the collect and apply phases — keep every answer
@@ -315,17 +346,20 @@ EFFECTIVE_PORT="$(sed -n 's/^LCS_PORT=//p' "${ENV_FILE}" 2>/dev/null | tail -1 |
 # otherwise the server (localchat) cannot write the database after restart.
 chown -R "${APP_USER:-localchat}:${APP_GROUP:-localchat}" "${APP_ROOT}/data"
 
-if bool_yes "$(val AP_ENABLED)"; then
-    log "configuring the Wi-Fi access point"
-    if AP_SSID="$(val AP_SSID)" AP_PASSPHRASE="$(val AP_PASSPHRASE)" \
-        AP_CHANNEL="$(val AP_CHANNEL)" AP_COUNTRY="$(val AP_COUNTRY)" \
-        bash "${APP_ROOT}/scripts/configure_pi_ap_nat.sh"; then
-        log "access point configured: $(val AP_SSID)"
+if [[ -x "${PY_CMD}" ]] && [[ -f "${APP_ROOT}/scripts/lc_network.py" ]]; then
+    if bool_yes "$(val AP_ENABLED)"; then
+        log "configuring the Wi-Fi access point (NetworkManager or dhcpcd)"
+        if "${PY_CMD}" "${APP_ROOT}/scripts/lc_network.py" apply; then
+            log "access point configured: $(val AP_SSID)"
+        else
+            log "WARNING: the access point did not configure. The portal keeps working over Ethernet."
+        fi
     else
-        log "WARNING: the access point did not configure (no Wi-Fi adapter?). The portal keeps working over Ethernet."
+        log "access point disabled"
+        "${PY_CMD}" "${APP_ROOT}/scripts/lc_network.py" remove >/dev/null 2>&1 || true
     fi
 else
-    log "access point disabled"
+    log "WARNING: lc_network.py is missing; access point not configured"
 fi
 
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then

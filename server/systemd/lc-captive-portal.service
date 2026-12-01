@@ -1,17 +1,20 @@
 [Unit]
 Description=LC Hub captive portal redirect
+Documentation=file:///opt/local-chat-server/README.md
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=/opt/local-chat-server/scripts/captive_portal.py
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /opt/local-chat-server/captive_portal.py
-Environment=LC_PORTAL_URL=http://192.168.4.1:18080/
-Environment=LC_CAPTIVE_BIND=0.0.0.0
-Environment=LC_CAPTIVE_PORT=80
+User=localchat
+Group=localchat
+WorkingDirectory=/opt/local-chat-server
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/opt/local-chat-server/config/captive.env
+ExecStart=/usr/bin/python3 /opt/local-chat-server/scripts/captive_portal.py
 Restart=always
 RestartSec=2
-User=root
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -21,6 +24,8 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 MemoryMax=64M
 TasksMax=32
 

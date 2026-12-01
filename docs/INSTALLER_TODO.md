@@ -1,0 +1,55 @@
+# Installer TODO
+
+Status legend: `[ ]` planned, `[~]` in progress, `[x]` done, `[!]` blocked.
+
+## Stage 1 — preflight and contract
+- [x] Add read-only `lc_preflight.py` (OS, disk, apt, network managers, interfaces, ports, services, install channel, DB, clock, network).
+- [x] Add `install_pi.sh --check`.
+- [x] Add `lc doctor`.
+- [x] Add schema fields: AP backend, open/WPA2 security, AP address, NAT, captive portal/DNS.
+- [x] Wizard: open AP allowed; WPA2 password only when needed; AP address validation.
+- [x] Update INSTALL.md / README for the new fields.
+- [x] Run Python compile + bash syntax checks.
+- [x] Add schema/network unit tests (8 passed).
+
+## Stage 2 — network backends
+- [x] Add an AP backend that supports NetworkManager and dhcpcd.
+- [x] Open and WPA2 AP in both backends.
+- [x] Dedicated hostapd/dnsmasq config (no fight with distro units).
+- [x] DNS wildcard/probe/off modes.
+- [x] NAT auto/yes/no; firewall conflict reporting.
+- [x] systemd units for AP/network/portal.
+- [x] Apply/remove/status commands.
+- [ ] Live validation on RPi (board is disconnected).
+
+## Stage 3 — captive portal
+- [x] Fix unit path and install it from `install_pi.sh`.
+- [x] Generate portal URL from config.
+- [x] Run as unprivileged user with `CAP_NET_BIND_SERVICE`.
+- [x] Port 80 preflight/ownership handling.
+- [x] Remove from `lc uninstall`.
+- [ ] Probe tests for Android/iOS/Windows (manual/live; portal redirect unit test passes).
+- [x] Unit test for HTTP redirect (9 tests passed).
+
+## Stage 4 — install/update hardening
+- [x] Stop deleting live apt locks; no automatic `--fix-broken`.
+- [x] Install-channel detection: curl vs deb/rpm/pacman.
+- [x] Pre-update data backup and code rollback in `lc update`/installer.
+- [x] Fix `lc backup` (SQLite snapshot, exclude `data/backups`).
+- [x] Config migration for old AP password/security keys.
+- [x] Uninstall removes all owned units/network/firewall state.
+- [x] Package units/dependencies updated for the new network stack.
+- [x] Import uses a rename/rollback instead of deleting data first.
+
+## Stage 5 — manifest, UI hashes, tests
+- [x] Build manifest: commit/version/UI SHA256/schema version.
+- [x] Verify installed static files (`lc doctor`).
+- [x] Add `lc doctor` UI checks.
+- [x] Cache policy: no-store shell + versioned static query.
+- [x] Run unit tests and shell syntax checks (20 passed, 1 skipped in server venv).
+- [x] Update docs and known limitations.
+- [ ] Run server/API suites and the release tarball build on Linux.
+
+## Stage 6 — second pass
+- [ ] Ask a separate agent/model to find remaining installer conflicts.
+- [ ] Triage the findings and add tests/guards.

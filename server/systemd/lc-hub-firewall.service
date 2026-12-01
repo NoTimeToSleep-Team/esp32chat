@@ -1,0 +1,23 @@
+[Unit]
+Description=LC Hub NAT/forward rules
+Documentation=file:///opt/local-chat-server/README.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/lc-hub/network.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=APP_ROOT=/opt/local-chat-server
+ExecStart=/usr/bin/python3 /opt/local-chat-server/scripts/lc_network.py firewall-apply
+ExecStop=/usr/bin/python3 /opt/local-chat-server/scripts/lc_network.py firewall-remove
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/etc/lc-hub /etc/sysctl.d
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target
