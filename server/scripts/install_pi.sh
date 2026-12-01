@@ -6,8 +6,9 @@
 # manifest.py. Re-running the engine = update; data/ and app.env are preserved.
 #
 # Usage:
-#   sudo bash install_pi.sh [--check] [--no-setup] [--preseed FILE]
+#   sudo bash install_pi.sh [--check] [--offline] [--no-setup] [--preseed FILE]
 #   --check      read-only preflight only; do not install
+#   --offline    skip apt/pip; use the already installed OS packages and venv
 #   --no-setup   do not run the setup wizard after installing
 #   --preseed F  take wizard values from a KEY=VALUE file
 set -euo pipefail
@@ -21,6 +22,7 @@ ENV_FILE="${APP_ROOT}/config/app.env"
 INSTALL_LOG="/var/log/lc-install.log"
 SKIP_SETUP=0
 CHECK_ONLY=0
+OFFLINE=0
 PRESEED_FILE=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,8 +33,9 @@ MANIFEST_PY="${SETUP_DIR}/manifest.py"
 usage() {
     cat <<EOF
 Install/update Local Chat Server (v0.1)
-  sudo bash install_pi.sh [--check] [--no-setup] [--preseed FILE]
+  sudo bash install_pi.sh [--check] [--offline] [--no-setup] [--preseed FILE]
   --check      read-only preflight only; do not install
+  --offline    skip apt/pip; use the installed OS packages and venv
   --no-setup   do not run the setup wizard after installing
   --preseed F  take wizard values from a KEY=VALUE file
 EOF
@@ -41,6 +44,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check) CHECK_ONLY=1; shift ;;
+        --offline) OFFLINE=1; shift ;;
         --no-setup) SKIP_SETUP=1; shift ;;
         --preseed) PRESEED_FILE="${2:?path required after --preseed}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -184,6 +188,11 @@ apt_run() {
     die "apt-get $* failed after 3 attempts. Check the network/repositories and re-run."
 }
 
+if [[ "${OFFLINE}" == "1" ]]; then
+    log "offline mode: skipping apt package installation"
+    MIN_PYTHON="$(python3 "${MANIFEST_PY}" min_python 2>/dev/null || echo 3.10)"
+    PACKAGES=""
+else
 log "updating package lists"
 apt_run update
 
@@ -271,6 +280,7 @@ if [[ -n "${REINSTALL// /}" ]]; then
     # shellcheck disable=SC2086
     apt_run install --reinstall ${REINSTALL} || true
 fi
+fi  # end of offline/online package branch
 
 python3 -c 'import sys; p = sys.argv[1].split("."); sys.exit(0 if sys.version_info >= (int(p[0]), int(p[1]) if len(p) > 1 else 0) else 1)' "${MIN_PYTHON}" \
     || die "Python >= ${MIN_PYTHON} required, but $(python3 -V 2>&1) is installed. Upgrade the OS."
@@ -403,25 +413,33 @@ done
 
 # ---- venv and dependencies (with retries) ----
 log "preparing the Python environment"
-if [[ ! -x "${VENV_PATH}/bin/python" ]] \
-    || ! "${VENV_PATH}/bin/python" -m pip --version >/dev/null 2>&1; then
-    log "creating the Python virtualenv"
-    rm -rf "${VENV_PATH}"
-    python3 -m venv "${VENV_PATH}"
-fi
-"${VENV_PATH}/bin/python" -m pip install --upgrade pip wheel >/dev/null 2>&1 \
-    || log "WARNING: failed to upgrade pip (continuing)"
-
-PIP_OK=0
-for attempt in 1 2 3; do
-    if "${VENV_PATH}/bin/python" -m pip install --no-cache-dir "${APP_ROOT}"; then
-        PIP_OK=1
-        break
+if [[ "${OFFLINE}" == "1" ]]; then
+    [[ -x "${VENV_PATH}/bin/python" ]] \
+        || die "offline mode requires an existing ${VENV_PATH}/bin/python"
+    "${VENV_PATH}/bin/python" -c 'import fastapi, uvicorn, starlette, multipart' \
+        || die "offline mode: the existing venv is missing server dependencies (fastapi/uvicorn/starlette/multipart)"
+    log "offline mode: using the existing virtualenv"
+else
+    if [[ ! -x "${VENV_PATH}/bin/python" ]] \
+        || ! "${VENV_PATH}/bin/python" -m pip --version >/dev/null 2>&1; then
+        log "creating the Python virtualenv"
+        rm -rf "${VENV_PATH}"
+        python3 -m venv "${VENV_PATH}"
     fi
-    log "pip install — attempt ${attempt} failed, retrying in 5s"
-    sleep 5
-done
-[[ "${PIP_OK}" == "1" ]] || die "failed to install Python dependencies (3 attempts). Check the network and re-run."
+    "${VENV_PATH}/bin/python" -m pip install --upgrade pip wheel >/dev/null 2>&1 \
+        || log "WARNING: failed to upgrade pip (continuing)"
+
+    PIP_OK=0
+    for attempt in 1 2 3; do
+        if "${VENV_PATH}/bin/python" -m pip install --no-cache-dir "${APP_ROOT}"; then
+            PIP_OK=1
+            break
+        fi
+        log "pip install — attempt ${attempt} failed, retrying in 5s"
+        sleep 5
+    done
+    [[ "${PIP_OK}" == "1" ]] || die "failed to install Python dependencies (3 attempts). Check the network and re-run."
+fi
 
 # ---- app.env: base settings + field defaults + secret ----
 log "generating ${ENV_FILE}"
@@ -491,6 +509,18 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
             "/etc/systemd/system/${unit}"
     done
     systemctl daemon-reload
+    # An old image may still boot the distribution hostapd/dnsmasq pair or a
+    # custom lc-network-boot helper.  Those would fight the dedicated lc-hub
+    # units for wlan0 and ports 53/67, so retire them on every update.
+    for unit in hostapd.service hostapd@wlan1.service dnsmasq.service \
+        lc-network-boot.service lc-daily-restart.timer lc-daily-restart.service \
+        wlan0-ip.service lc-iptables-restore.service lc-backup.timer \
+        lc-backup.service; do
+        if systemctl is-active --quiet "${unit}" 2>/dev/null; then
+            log "stopping legacy unit ${unit}"
+        fi
+        systemctl disable --now "${unit}" >/dev/null 2>&1 || true
+    done
     # A runtime mask (/run/systemd/system) would still block the start.
     systemctl unmask "${SERVICE_NAME}" >/dev/null 2>&1 || true
     for unit in lc-captive-portal.service lc-hub-dnsmasq.service \

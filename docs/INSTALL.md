@@ -48,9 +48,14 @@ Options:
 LC_VERSION=0.1.0 curl -fsSL …/install.sh | sudo bash     # pin a version
 LC_TARBALL_URL=file:///tmp/lc-server-v0.1.0.tar.gz bash install.sh   # offline/custom
 curl -fsSL …/install.sh | sudo bash -s -- --check       # read-only preflight
+curl -fsSL …/install.sh | sudo bash -s -- --offline     # reuse installed OS packages and venv; skip apt/pip
 curl -fsSL …/install.sh | sudo bash -s -- --no-setup   # skip the wizard
 curl -fsSL …/install.sh | sudo bash -s -- --preseed ./preseed.txt   # wizard answers from a file
 ```
+
+`--offline` is only for a test or an air-gapped update where the apt packages
+and the existing venv are already present. It skips package installation, so a
+clean machine still needs a normal online install first.
 
 ## Setup wizard (whiptail)
 
