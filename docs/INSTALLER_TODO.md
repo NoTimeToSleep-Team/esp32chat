@@ -63,3 +63,26 @@ Status legend: `[ ]` planned, `[~]` in progress, `[x]` done, `[!]` blocked.
 - [ ] Живой прогон на RPi 5 (плата отключена): NM/dhcpcd, open/WPA2,
       captive portal на Android/iOS/Windows, reboot. Отдельно проверить
       переключение backend и IPv6-only listener на порту 80.
+
+## Stage 7 - live RPi 5 validation (2026-12-02)
+- [x] Deployed the current `main` tree to `EvilPi5` over SSH.
+- [x] NetworkManager backend brings up the open `LC-Hub` AP on wlan0.
+- [x] Captive portal returns `302` from port 80 to `:18080`; `/health` is OK.
+- [x] Reboot: server, dnsmasq, portal and AP come back without manual steps.
+- [x] Fixed dnsmasq unit hardening: `AF_UNIX`, `AF_PACKET`, `CAP_SETUID`,
+      `CAP_SETGID`, `CAP_CHOWN`.
+- [x] Installer removes a foreign NetworkManager `unmanaged-devices=wlan0`
+      rule (with a backup) so the AP profile can activate.
+- [x] Open AP uses no WEP/`key-mgmt none`; the `nmcli` profile activates cleanly.
+- [x] `install_pi.sh --offline --no-setup` is usable for an air-gapped update.
+- [x] Admin login and `/admin/users` checked with a temporary account, then removed.
+- [x] `lc backup` creates a small archive and excludes `data/backups`.
+- [x] Chat access regression suite: 38 passed, 0 failed against the board.
+- [ ] dhcpcd backend (not installed on this board; NetworkManager is active).
+- [ ] WPA2 profile on a real client (AP open mode was validated).
+- [ ] Android/iOS/Windows captive-portal probes.
+- [ ] Release tarball build and remaining server/API suites on Linux.
+- [x] Retired the old `lc-network-boot`, `lc-daily-restart`, `wlan0-ip`,
+      `lc-iptables-restore` and `lc-backup.timer` units during apply/update.
+- [x] `lc doctor` treats the running install's own ports as `INFO`, not four
+      hard failures (0 failures on the board).
