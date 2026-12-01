@@ -44,6 +44,7 @@ HOSTAPD_UNIT = "lc-hub-hostapd.service"
 FIREWALL_UNIT = "lc-hub-firewall.service"
 PORTAL_UNIT = "lc-captive-portal.service"
 NM_CONNECTION = "lc-hub"
+NM_CONF_DIR = Path("/etc/NetworkManager/conf.d")
 
 MARK_BEGIN = "# LC-HUB BEGIN"
 MARK_END = "# LC-HUB END"
@@ -57,7 +58,13 @@ def fail(message: str) -> None:
     raise SystemExit(f"[lc-network] ERROR: {message}")
 
 
-def run(cmd: list[str], *, timeout: float = 30.0, check: bool = True) -> subprocess.CompletedProcess:
+def run(
+    cmd: list[str],
+    *,
+    timeout: float = 30.0,
+    check: bool = True,
+    quiet: bool = False,
+) -> subprocess.CompletedProcess:
     shown = []
     redact_next = False
     for arg in cmd:
@@ -68,7 +75,8 @@ def run(cmd: list[str], *, timeout: float = 30.0, check: bool = True) -> subproc
         shown.append(arg)
         if arg == "wifi-sec.psk":
             redact_next = True
-    log("run: " + " ".join(shown))
+    if not quiet:
+        log("run: " + " ".join(shown))
     proc = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,
@@ -77,7 +85,7 @@ def run(cmd: list[str], *, timeout: float = 30.0, check: bool = True) -> subproc
         timeout=timeout,
         check=False,
     )
-    if proc.stdout:
+    if proc.stdout and not quiet:
         for line in proc.stdout.splitlines():
             log("  " + line)
     if check and proc.returncode != 0:
@@ -308,13 +316,25 @@ def dhcp_range(address: str) -> tuple[str, str]:
 
 
 def stop_legacy_units() -> None:
-    # The old installer enabled the distribution hostapd/dnsmasq units.  Our
-    # units run the binaries with dedicated configs; leaving the distro units
-    # active would fight for wlan and ports 53/67.
-    for unit in ("hostapd.service", "dnsmasq.service"):
+    # The old installer enabled the distribution hostapd/dnsmasq units and a
+    # lc-network-boot helper that rewrites their configs at boot.  Our units
+    # run the binaries with dedicated configs; leaving the legacy stack active
+    # would fight for wlan and ports 53/67.
+    for unit in (
+        "hostapd.service",
+        "hostapd@wlan1.service",
+        "dnsmasq.service",
+        "lc-network-boot.service",
+        "lc-daily-restart.timer",
+        "lc-daily-restart.service",
+        "wlan0-ip.service",
+        "lc-iptables-restore.service",
+        "lc-backup.timer",
+        "lc-backup.service",
+    ):
         if active(unit):
             log(f"stopping legacy {unit} (replaced by dedicated lc-hub units)")
-            run(["systemctl", "disable", "--now", unit], check=False)
+        run(["systemctl", "disable", "--now", unit], check=False, quiet=True)
 
 
 def nm_profile_exists() -> bool:
@@ -340,15 +360,64 @@ def clear_dhcpcd_backend() -> None:
 def clear_networkmanager_backend() -> None:
     if have("nmcli") and nm_profile_exists():
         log("removing the previous NetworkManager LC-HUB profile")
-        run(["nmcli", "connection", "delete", NM_CONNECTION], check=False)
+        run(["nmcli", "connection", "delete", NM_CONNECTION], check=False, quiet=True)
+
+
+def clear_networkmanager_unmanaged(iface: str) -> None:
+    """Remove a foreign unmanaged-devices rule for the AP interface.
+
+    Some images and older installers mark wlan0 as unmanaged in
+    /etc/NetworkManager/conf.d.  The NM profile can then never activate, and
+    nmcli reports a misleading "no suitable device" error.  Back the file up
+    before editing it and leave entries for other interfaces untouched.
+    """
+    if not NM_CONF_DIR.is_dir():
+        return
+    target = f"interface-name:{iface}"
+    changed = False
+    for path in sorted(NM_CONF_DIR.glob("*.conf")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "unmanaged-devices" not in text:
+            continue
+        new_lines: list[str] = []
+        file_changed = False
+        for line in text.splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "unmanaged-devices":
+                entries = [item.strip() for item in value.split(",") if item.strip()]
+                kept = [item for item in entries if item != target]
+                if len(kept) != len(entries):
+                    file_changed = True
+                    if kept:
+                        new_lines.append(f"{key}={','.join(kept)}")
+                    continue
+            new_lines.append(line)
+        if not file_changed:
+            continue
+        backup_dir = HUB_DIR / "nm-backup"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, backup_dir / f"{path.name}.{int(time.time())}")
+        if any(line.strip() and not line.strip().startswith("[") for line in new_lines):
+            path.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+        else:
+            path.unlink()
+        changed = True
+    if changed:
+        log(f"removed a foreign NetworkManager unmanaged-devices rule for {iface}")
+        run(["systemctl", "restart", "NetworkManager"], check=False)
+        time.sleep(2)
 
 
 def apply_networkmanager(cfg: dict[str, str]) -> None:
     if not have("nmcli"):
         fail("nmcli is required for the NetworkManager backend")
+    clear_networkmanager_unmanaged(cfg["ap_iface"])
     clear_dhcpcd_backend()
     if nm_profile_exists():
-        run(["nmcli", "connection", "delete", NM_CONNECTION], check=False)
+        run(["nmcli", "connection", "delete", NM_CONNECTION], check=False, quiet=True)
     run(
         [
             "nmcli",
@@ -372,6 +441,8 @@ def apply_networkmanager(cfg: dict[str, str]) -> None:
             "connection",
             "modify",
             NM_CONNECTION,
+            "connection.interface-name",
+            cfg["ap_iface"],
             "connection.autoconnect-priority",
             "100",
             "802-11-wireless.mode",
@@ -409,20 +480,9 @@ def apply_networkmanager(cfg: dict[str, str]) -> None:
                 "ccmp",
             ]
         )
-    else:
-        # Recreated profile is open by default.  Explicitly clear a leftover
-        # key from an old profile if nmcli kept one.
-        run(
-            [
-                "nmcli",
-                "connection",
-                "modify",
-                NM_CONNECTION,
-                "wifi-sec.key-mgmt",
-                "none",
-            ],
-            check=False,
-        )
+    # A freshly created profile has no wifi-security section for an open AP.
+    # Setting wifi-sec.key-mgmt=none makes nmcli emit a WEP warning and can
+    # produce a profile that NetworkManager refuses to activate.
     run(["nmcli", "connection", "up", NM_CONNECTION])
     for _ in range(20):
         if interface_ipv4(cfg["ap_iface"]):
@@ -640,7 +700,7 @@ def firewall_apply(cfg: dict[str, str] | None = None) -> None:
 """
         rules_path = HUB_DIR / "firewall.nft"
         write_file(rules_path, rules, 0o600)
-        run(["nft", "delete", "table", "inet", "lc_hub"], check=False)
+        run(["nft", "delete", "table", "inet", "lc_hub"], check=False, quiet=True)
         run(["nft", "-f", str(rules_path)])
     else:
         # Keep a single idempotent rule set with comments.  It is re-applied by
@@ -655,7 +715,7 @@ def firewall_apply(cfg: dict[str, str] | None = None) -> None:
 
 def firewall_remove() -> None:
     if have("nft"):
-        run(["nft", "delete", "table", "inet", "lc_hub"], check=False)
+        run(["nft", "delete", "table", "inet", "lc_hub"], check=False, quiet=True)
     if have("iptables"):
         applied = firewall_state()
         if applied["uplink"]:
