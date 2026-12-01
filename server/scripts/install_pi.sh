@@ -70,7 +70,7 @@ run_preflight() {
     if [[ -f "${SOURCE_ROOT}/scripts/lc_preflight.py" ]]; then
         log "running read-only preflight (${mode})"
         python3 "${SOURCE_ROOT}/scripts/lc_preflight.py" --mode "${mode}" \
-            || die "preflight failed. Fix the failures above and re-run. No changes were made."
+            || die "preflight failed. Fix the failures above and re-run. LC service/config were not changed, but apt packages may already have been installed in this run."
     fi
 }
 
@@ -286,6 +286,20 @@ if [[ -f "${ENV_FILE}" ]]; then
     fi
 fi
 
+restore_units_from_code() {
+    local unit
+    for unit in local-chat-server.service local-chat-backup.service \
+        local-chat-backup.timer lc-captive-portal.service lc-hub-dnsmasq.service \
+        lc-hub-hostapd.service lc-hub-firewall.service; do
+        if [[ -f "${APP_ROOT}/systemd/${unit}" ]]; then
+            install -m 0644 "${APP_ROOT}/systemd/${unit}" "/etc/systemd/system/${unit}"
+        else
+            rm -f "/etc/systemd/system/${unit}"
+        fi
+    done
+    systemctl daemon-reload 2>/dev/null || true
+}
+
 CODE_BACKUP=""
 if [[ "${PREFLIGHT_MODE}" == "update" && -d "${APP_ROOT}/app" ]]; then
     mkdir -p /var/backups
@@ -297,6 +311,7 @@ if [[ "${PREFLIGHT_MODE}" == "update" && -d "${APP_ROOT}/app" ]]; then
         trap 'status=$?; if [[ ${status} -ne 0 && -n "${CODE_BACKUP}" && -f "${CODE_BACKUP}" ]]; then
             log "install failed — restoring the previous code from ${CODE_BACKUP}"
             tar -xzf "${CODE_BACKUP}" -C "${APP_ROOT}" 2>/dev/null || true
+            restore_units_from_code
             systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
         fi; exit ${status}' EXIT
     else
@@ -478,10 +493,13 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
     # A runtime mask (/run/systemd/system) would still block the start.
     systemctl unmask "${SERVICE_NAME}" >/dev/null 2>&1 || true
-    if systemctl is-active --quiet lc-captive-portal.service; then
-        systemctl restart lc-captive-portal.service || \
-            log "WARNING: could not restart lc-captive-portal.service"
-    fi
+    for unit in lc-captive-portal.service lc-hub-dnsmasq.service \
+        lc-hub-hostapd.service lc-hub-firewall.service; do
+        if systemctl is-active --quiet "${unit}"; then
+            systemctl restart "${unit}" || \
+                log "WARNING: could not restart ${unit}"
+        fi
+    done
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
         systemctl restart "${SERVICE_NAME}"
     else

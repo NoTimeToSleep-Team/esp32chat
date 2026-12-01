@@ -55,6 +55,15 @@ def test_wpa2_requires_long_enough_password(monkeypatch, tmp_path):
         module.validate(cfg)
 
 
+def test_network_and_broadcast_addresses_are_rejected(monkeypatch, tmp_path):
+    module = load_module(monkeypatch, tmp_path)
+    for value in ("192.168.4.0", "192.168.4.255"):
+        cfg = base_config(module)
+        cfg["address"] = value
+        with pytest.raises(SystemExit):
+            module.validate(cfg)
+
+
 def test_dhcp_range_excludes_ap_address(monkeypatch, tmp_path):
     module = load_module(monkeypatch, tmp_path)
     assert module.dhcp_range("192.168.4.1") == ("192.168.4.10", "192.168.4.254")

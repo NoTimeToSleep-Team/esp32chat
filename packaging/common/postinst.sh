@@ -142,6 +142,13 @@ PORT="${PORT:-18080}"
 # ---- 6. service ------------------------------------------------------------
 if has_systemd; then
     systemctl daemon-reload
+    for unit in lc-captive-portal.service lc-hub-dnsmasq.service \
+        lc-hub-hostapd.service lc-hub-firewall.service; do
+        if systemctl is-active --quiet "${unit}"; then
+            systemctl try-restart "${unit}" >/dev/null 2>&1 || \
+                warn "could not restart ${unit}"
+        fi
+    done
     systemctl unmask "${SERVICE_NAME}" >/dev/null 2>&1 || true
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
         systemctl restart "${SERVICE_NAME}"

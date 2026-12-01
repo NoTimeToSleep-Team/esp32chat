@@ -50,6 +50,20 @@ systemd_ok() {
     command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]
 }
 
+restore_units_from_code() {
+    local unit
+    for unit in local-chat-server.service local-chat-backup.service \
+        local-chat-backup.timer lc-captive-portal.service lc-hub-dnsmasq.service \
+        lc-hub-hostapd.service lc-hub-firewall.service; do
+        if [[ -f "${APP_ROOT}/systemd/${unit}" ]]; then
+            install -m 0644 "${APP_ROOT}/systemd/${unit}" "/etc/systemd/system/${unit}"
+        else
+            rm -f "/etc/systemd/system/${unit}"
+        fi
+    done
+    systemctl daemon-reload 2>/dev/null || true
+}
+
 cmd_status() {
     echo "Local Chat Server"
     echo "  version: $(cmd_version)"
@@ -175,6 +189,7 @@ cmd_update() {
         if [[ -n "${code_backup}" && -f "${code_backup}" ]]; then
             echo "Update failed — restoring the previous code from ${code_backup}" >&2
             tar -xzf "${code_backup}" -C "${APP_ROOT}" 2>/dev/null || true
+            restore_units_from_code
             systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
         fi
         echo "Update failed. Data backup: see ${APP_ROOT}/data/backups/lc-backup-*" >&2
@@ -341,6 +356,15 @@ cmd_import() {
         echo "this file does not look like an LC export (no data/sqlite inside)" >&2
         exit 1
     fi
+    if grep -Eq '(^|/)\.\.(/|$)|^/' <<< "${listing}"; then
+        echo "refusing to import: archive contains an absolute or parent path" >&2
+        exit 1
+    fi
+    if ! tar -tvzf "${src}" 2>/dev/null \
+        | awk 'substr($0,1,1) != "-" && substr($0,1,1) != "d" { exit 1 }'; then
+        echo "refusing to import: archive contains links or special files" >&2
+        exit 1
+    fi
 
     info_ver="$(tar -xzOf "${src}" EXPORT_INFO.txt 2>/dev/null | sed -n 's/^version: //p' | head -1 || true)"
     if [[ -n "${info_ver}" && "${info_ver}" != "$(cmd_version)" ]]; then
@@ -382,9 +406,11 @@ cmd_import() {
 
     tmp="$(mktemp -d)"
     old_data=""
-    if ! tar -xzf "${src}" -C "${tmp}"; then
+    if ! tar --no-same-owner --no-same-permissions -xzf "${src}" -C "${tmp}"; then
         ok=0
-    elif [[ ! -d "${tmp}/data" ]]; then
+    elif [[ ! -d "${tmp}/data" || -L "${tmp}/data" ]]; then
+        ok=0
+    elif [[ -e "${tmp}/config/app.env" && ( ! -f "${tmp}/config/app.env" || -L "${tmp}/config/app.env" ) ]]; then
         ok=0
     else
         old_data="${APP_ROOT}/data.import-old-$(date +%Y%m%d-%H%M%S)"

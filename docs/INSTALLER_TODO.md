@@ -46,10 +46,18 @@ Status legend: `[ ]` planned, `[~]` in progress, `[x]` done, `[!]` blocked.
 - [x] Verify installed static files (`lc doctor`).
 - [x] Add `lc doctor` UI checks.
 - [x] Cache policy: no-store shell + versioned static query.
-- [x] Run unit tests and shell syntax checks (20 passed, 1 skipped in server venv).
+- [x] Run unit tests and shell syntax checks (22 passed, 1 skipped in server venv).
 - [x] Update docs and known limitations.
 - [ ] Run server/API suites and the release tarball build on Linux.
 
-## Stage 6 — second pass
-- [ ] Ask a separate agent/model to find remaining installer conflicts.
-- [ ] Triage the findings and add tests/guards.
+## Stage 6 - second pass
+- [x] Beam Contributor (opencode-go/beam-contributor#max) недоступен в стране;
+      для ревью использован Iceman Contributor Free.
+- [x] Второй агент нашёл 13 дополнительных проблем.
+- [x] Исправлены: restart hub-сервисов при apply/upgrade, очистка чужого
+      backend при переключении NM<->dhcpcd, IPv6-порты, очистка nft/iptables,
+      состояние firewall для удаления, systemd-unit rollback, safety-проверки
+      import tar, network/broadcast адрес AP, принадлежность портов по cgroup,
+      текст ошибки preflight. Повторный прогон: 22 passed, 1 skipped.
+- [ ] Живой прогон на RPi 5 (плата отключена): NM/dhcpcd, open/WPA2,
+      captive portal на Android/iOS/Windows, reboot.

@@ -187,6 +187,55 @@ def port_in_use(port: int, proto: str = "tcp") -> bool:
     return any(p == port and pr.startswith(proto) for pr, p, _ in listen_entries())
 
 
+def port_pids(port: int, proto: str = "tcp") -> list[int]:
+    if not have("ss"):
+        return []
+    flag = "-lunp" if proto.startswith("udp") else "-ltnp"
+    out = command_output(["ss", flag], timeout=3)
+    pids: list[int] = []
+    for line in out.splitlines():
+        if f":{port} " not in line and not line.rstrip().endswith(f":{port}"):
+            continue
+        match = re.search(r"pid=(\d+)", line)
+        if match:
+            pids.append(int(match.group(1)))
+    return pids
+
+
+def process_belongs_to_app(pid: int) -> bool:
+    try:
+        exe = Path(f"/proc/{pid}/exe").resolve()
+        if str(APP_ROOT) in str(exe):
+            return True
+    except OSError:
+        pass
+    try:
+        cgroup = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace")
+        if any(
+            name in cgroup
+            for name in (
+                "local-chat-server.service",
+                "lc-captive-portal.service",
+                "lc-hub-dnsmasq.service",
+                "lc-hub-hostapd.service",
+            )
+        ):
+            return True
+    except OSError:
+        pass
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(
+            "utf-8", errors="replace"
+        )
+        return str(APP_ROOT) in cmdline
+    except OSError:
+        return False
+
+
+def port_is_ours(port: int, proto: str = "tcp") -> bool:
+    return any(process_belongs_to_app(pid) for pid in port_pids(port, proto))
+
+
 def contain(port: int, proto: str = "tcp") -> str:
     if not port_in_use(port, proto):
         return ""
@@ -390,8 +439,9 @@ def check_ports(settings: dict[str, str], mode: str) -> None:
         if not owner:
             add(f"port-{port}", "ok", f"{label}: free")
             continue
-        ours = owner in {"uvicorn", "python3", "python", "dnsmasq"}
-        ours = ours and mode == "update"
+        # Process names are not proof of ownership: another python3/dnsmasq
+        # can occupy the port.  Check the executable or systemd cgroup.
+        ours = mode == "update" and port_is_ours(port, proto)
         if ours:
             add(f"port-{port}", "info", f"{label}: owned by {owner} (existing install)")
         else:

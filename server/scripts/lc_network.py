@@ -169,8 +169,7 @@ def interface_ipv4(iface: str) -> list[str]:
     return re.findall(r"\binet\s+(\d+\.\d+\.\d+\.\d+/\d+)", proc.stdout or "")
 
 
-def port_used(port: int, proto: str = "tcp") -> bool:
-    path = Path("/proc/net/tcp" if proto == "tcp" else "/proc/net/udp")
+def _port_used_in(path: Path, port: int, proto: str) -> bool:
     try:
         lines = path.read_text(encoding="ascii").splitlines()[1:]
     except OSError:
@@ -187,6 +186,15 @@ def port_used(port: int, proto: str = "tcp") -> bool:
         if fields[1].rpartition(":")[2].upper() == f"{port:04X}":
             return True
     return False
+
+
+def port_used(port: int, proto: str = "tcp") -> bool:
+    # A service can listen on IPv6 only.  Checking only /proc/net/tcp made the
+    # portal install over an existing [::]:80 listener.
+    return any(
+        _port_used_in(Path(f"/proc/net/{name}"), port, proto)
+        for name in (proto, proto + "6")
+    )
 
 
 def write_file(path: Path, content: str, mode: int = 0o644, owner: str = "root:root") -> None:
@@ -232,11 +240,11 @@ def settings() -> dict[str, str]:
 
 def validate(cfg: dict[str, str]) -> None:
     try:
-        address = ipaddress.IPv4Address(cfg["address"])
+        address = ipaddress.IPv4Interface(f"{cfg['address']}/24")
     except ValueError as exc:
         fail(f"invalid AP address {cfg['address']!r}: {exc}")
-    if str(address) in {"0.0.0.0", "255.255.255.255"}:
-        fail("AP address cannot be 0.0.0.0 or 255.255.255.255")
+    if address.ip in {address.network.network_address, address.network.broadcast_address}:
+        fail("AP address must be a host address, not the /24 network or broadcast address")
     if not (1 <= int(cfg["portal_port"]) <= 65535):
         fail("portal port must be 1..65535")
     if len(cfg["ssid"].encode("utf-8")) > 32:
@@ -320,9 +328,25 @@ def nm_profile_exists() -> bool:
     return NM_CONNECTION in {line.strip() for line in (proc.stdout or "").splitlines()}
 
 
+def clear_dhcpcd_backend() -> None:
+    if not DHCPCD_CONF.exists() or not has_marker_block(DHCPCD_CONF):
+        return
+    replace_marker_block(DHCPCD_CONF, "")
+    if active("dhcpcd"):
+        log("removing the previous dhcpcd LC-HUB block and restarting dhcpcd")
+        run(["systemctl", "restart", "dhcpcd"], check=False)
+
+
+def clear_networkmanager_backend() -> None:
+    if have("nmcli") and nm_profile_exists():
+        log("removing the previous NetworkManager LC-HUB profile")
+        run(["nmcli", "connection", "delete", NM_CONNECTION], check=False)
+
+
 def apply_networkmanager(cfg: dict[str, str]) -> None:
     if not have("nmcli"):
         fail("nmcli is required for the NetworkManager backend")
+    clear_dhcpcd_backend()
     if nm_profile_exists():
         run(["nmcli", "connection", "delete", NM_CONNECTION], check=False)
     run(
@@ -408,11 +432,19 @@ def apply_networkmanager(cfg: dict[str, str]) -> None:
         fail(f"{cfg['ap_iface']} did not get {cfg['address']}/24")
 
 
-def replace_marker_block(path: Path, content: str) -> None:
+def has_marker_block(path: Path) -> bool:
+    try:
+        return MARK_BEGIN in path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def replace_marker_block(path: Path, content: str) -> bool:
     try:
         original = path.read_text(encoding="utf-8")
     except OSError:
         original = ""
+    had_marker = MARK_BEGIN in original
     lines = []
     skip = False
     for line in original.splitlines():
@@ -430,11 +462,13 @@ def replace_marker_block(path: Path, content: str) -> None:
     else:
         text = (base + "\n") if base else ""
     write_file(path, text, 0o644)
+    return had_marker
 
 
 def apply_dhcpcd(cfg: dict[str, str]) -> None:
     if not DHCPCD_CONF.exists():
         fail("/etc/dhcpcd.conf is missing")
+    clear_networkmanager_backend()
     # hostapd owns the interface; a station-mode wpa_supplicant on the same
     # wlan would make hostapd fail with "interface busy".
     for unit in (f"wpa_supplicant@{cfg['ap_iface']}.service", "wpa_supplicant.service"):
@@ -561,11 +595,29 @@ def nat_enabled(cfg: dict[str, str]) -> bool:
     return True
 
 
+def firewall_state() -> dict[str, str]:
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("interface") and data.get("uplink"):
+            return {
+                "ap_iface": str(data["interface"]),
+                "uplink": str(data["uplink"]),
+            }
+    except (OSError, json.JSONDecodeError):
+        pass
+    cfg = settings()
+    return {"ap_iface": cfg["ap_iface"], "uplink": cfg["uplink"]}
+
+
 def firewall_apply(cfg: dict[str, str] | None = None) -> None:
     cfg = cfg or settings()
     if not nat_enabled(cfg):
         firewall_remove()
         return
+    # Remove any old rules from both nftables and iptables before installing
+    # the new family.  Otherwise a previous nft/iptables switch leaves stale
+    # NAT/FORWARD rules.
+    firewall_remove()
     run(["sysctl", "-w", "net.ipv4.ip_forward=1"], check=False)
     write_file(
         Path("/etc/sysctl.d/99-lc-hub.conf"),
@@ -605,13 +657,12 @@ def firewall_remove() -> None:
     if have("nft"):
         run(["nft", "delete", "table", "inet", "lc_hub"], check=False)
     if have("iptables"):
-        cfg = settings()
-        for cmd in (
-            ["iptables", "-t", "nat", "-D", "POSTROUTING", "-o", cfg["uplink"], "-m", "comment", "--comment", "LC-HUB", "-j", "MASQUERADE"],
-            ["iptables", "-D", "FORWARD", "-i", cfg["ap_iface"], "-m", "comment", "--comment", "LC-HUB", "-j", "ACCEPT"],
-            ["iptables", "-D", "FORWARD", "-o", cfg["ap_iface"], "-m", "state", "--state", "RELATED,ESTABLISHED", "-m", "comment", "--comment", "LC-HUB", "-j", "ACCEPT"],
-        ):
-            run(cmd, check=False)
+        applied = firewall_state()
+        if applied["uplink"]:
+            run(["iptables", "-t", "nat", "-D", "POSTROUTING", "-o", applied["uplink"], "-m", "comment", "--comment", "LC-HUB", "-j", "MASQUERADE"], check=False)
+        if applied["ap_iface"]:
+            run(["iptables", "-D", "FORWARD", "-i", applied["ap_iface"], "-m", "comment", "--comment", "LC-HUB", "-j", "ACCEPT"], check=False)
+            run(["iptables", "-D", "FORWARD", "-o", applied["ap_iface"], "-m", "state", "--state", "RELATED,ESTABLISHED", "-m", "comment", "--comment", "LC-HUB", "-j", "ACCEPT"], check=False)
     (HUB_DIR / "firewall.nft").unlink(missing_ok=True)
     Path("/etc/sysctl.d/99-lc-hub.conf").unlink(missing_ok=True)
 
@@ -634,21 +685,34 @@ def enable_portal(cfg: dict[str, str]) -> None:
     write_captive_env(cfg)
     enable_now(PORTAL_UNIT)
     run(["systemctl", "restart", PORTAL_UNIT], check=False)
+    if not active(PORTAL_UNIT):
+        fail("captive portal did not start; check: journalctl -u lc-captive-portal -n 50")
 
 
 def enable_units(cfg: dict[str, str], backend: str) -> None:
     if not systemd_available():
         fail("systemd is required to manage the access point")
     run(["systemctl", "daemon-reload"], check=False)
-    enable_now(DNSMASQ_UNIT)
-    if backend == "dhcpcd":
-        enable_now(HOSTAPD_UNIT)
-    else:
-        disable_now(HOSTAPD_UNIT)
-    if nat_enabled(cfg):
-        enable_now(FIREWALL_UNIT)
-    else:
-        disable_now(FIREWALL_UNIT)
+
+    def reconcile(unit: str, enabled: bool) -> None:
+        if not enabled:
+            disable_now(unit)
+            return
+        enable_now(unit)
+        # enable --now does nothing to an already active unit; restart it so
+        # changed dnsmasq/hostapd/firewall config is actually loaded.
+        run(["systemctl", "restart", unit], check=False)
+
+    reconcile(DNSMASQ_UNIT, True)
+    reconcile(HOSTAPD_UNIT, backend == "dhcpcd")
+    reconcile(FIREWALL_UNIT, nat_enabled(cfg))
+    for unit, enabled in (
+        (DNSMASQ_UNIT, True),
+        (HOSTAPD_UNIT, backend == "dhcpcd"),
+        (FIREWALL_UNIT, nat_enabled(cfg)),
+    ):
+        if enabled and not active(unit):
+            fail(f"{unit} did not become active; check: journalctl -u {unit} -n 50")
     enable_portal(cfg)
 
 
@@ -715,11 +779,11 @@ def remove() -> None:
     disable_now(HOSTAPD_UNIT)
     disable_now(FIREWALL_UNIT)
     firewall_remove()
-    if have("nmcli") and nm_profile_exists():
-        run(["nmcli", "connection", "delete", NM_CONNECTION], check=False)
-    if DHCPCD_CONF.exists():
+    clear_networkmanager_backend()
+    if DHCPCD_CONF.exists() and has_marker_block(DHCPCD_CONF):
         replace_marker_block(DHCPCD_CONF, "")
-        run(["systemctl", "restart", "dhcpcd"], check=False)
+        if active("dhcpcd"):
+            run(["systemctl", "restart", "dhcpcd"], check=False)
     for path in (DNSMASQ_CONF, HOSTAPD_CONF, NETWORK_ENV, STATE_FILE, APP_ROOT / "config" / "captive.env"):
         path.unlink(missing_ok=True)
     try:
