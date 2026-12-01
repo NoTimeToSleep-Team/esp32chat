@@ -440,8 +440,10 @@ def check_ports(settings: dict[str, str], mode: str) -> None:
             add(f"port-{port}", "ok", f"{label}: free")
             continue
         # Process names are not proof of ownership: another python3/dnsmasq
-        # can occupy the port.  Check the executable or systemd cgroup.
-        ours = mode == "update" and port_is_ours(port, proto)
+        # can occupy the port.  Check the executable or systemd cgroup.  The
+        # same ownership rule applies to `lc doctor`, otherwise a healthy
+        # running install reports its own ports as four hard failures.
+        ours = port_is_ours(port, proto)
         if ours:
             add(f"port-{port}", "info", f"{label}: owned by {owner} (existing install)")
         else:
