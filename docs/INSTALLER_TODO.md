@@ -53,11 +53,13 @@ Status legend: `[ ]` planned, `[~]` in progress, `[x]` done, `[!]` blocked.
 ## Stage 6 - second pass
 - [x] Beam Contributor (opencode-go/beam-contributor#max) недоступен в стране;
       для ревью использован Iceman Contributor Free.
-- [x] Второй агент нашёл 13 дополнительных проблем.
-- [x] Исправлены: restart hub-сервисов при apply/upgrade, очистка чужого
+- [x] Второй агент нашёл 13 дополнительных проблем; все 13 закрыты в коде.
+      Исправлены: restart hub-сервисов при apply/upgrade, очистка чужого
       backend при переключении NM<->dhcpcd, IPv6-порты, очистка nft/iptables,
       состояние firewall для удаления, systemd-unit rollback, safety-проверки
       import tar, network/broadcast адрес AP, принадлежность портов по cgroup,
-      текст ошибки preflight. Повторный прогон: 22 passed, 1 skipped.
+      текст ошибки preflight, package postinst restart. Повторный прогон:
+      22 passed, 1 skipped.
 - [ ] Живой прогон на RPi 5 (плата отключена): NM/dhcpcd, open/WPA2,
-      captive portal на Android/iOS/Windows, reboot.
+      captive portal на Android/iOS/Windows, reboot. Отдельно проверить
+      переключение backend и IPv6-only listener на порту 80.
