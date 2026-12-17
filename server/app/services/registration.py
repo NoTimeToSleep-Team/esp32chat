@@ -30,9 +30,16 @@ class RegistrationError(RuntimeError):
 
 
 class RegistrationService:
-    def __init__(self, db_path: str | Path, *, session_ttl_ms: int = 86_400_000) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        session_ttl_ms: int = 86_400_000,
+        guest_full_access: bool = False,
+    ) -> None:
         self._db_path = Path(db_path)
         self._session_ttl_ms = session_ttl_ms
+        self._guest_full_access = guest_full_access
 
     def register_user(
         self,
@@ -167,6 +174,7 @@ class RegistrationService:
                 )
 
             guest_login = f"guest-{secrets.token_hex(6)}"
+            guest_role = UserRole.USER if self._guest_full_access else UserRole.GUEST
             cursor = connection.execute(
                 """
                 INSERT INTO users(
@@ -184,7 +192,7 @@ class RegistrationService:
                 (
                     guest_login,
                     hash_password(secrets.token_urlsafe(16)),
-                    UserRole.GUEST.value,
+                    guest_role.value,
                     UserStatus.ACTIVE.value,
                     _now_ms(),
                     _now_ms(),
@@ -199,7 +207,7 @@ class RegistrationService:
             )
             user = User(
                 login=guest_login,
-                role=UserRole.GUEST,
+                role=guest_role,
                 status=UserStatus.ACTIVE,
                 password_hash="<hidden>",
                 user_id=user_id,

@@ -19,6 +19,7 @@
   "base_env": {
     "LC_INSTALL_CHANNEL": "curl",
     "LCS_PROFILE": "prod",
+    "LCS_GUEST_FULL_ACCESS": "false",
     "LCS_HOST": "0.0.0.0",
     "LCS_RELOAD": "false",
     "LCS_LOG_LEVEL": "info",

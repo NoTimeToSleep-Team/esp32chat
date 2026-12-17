@@ -35,6 +35,7 @@ class Settings:
     bruteforce_block_ms: int
     debug_trace_enabled: bool
     threadpool_size: int
+    guest_full_access: bool
     features: tuple[str, ...] = ("chat", "account", "admin", "devices", "blog", "support")
 
 
@@ -202,6 +203,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         max_value=86400000,
     )
     debug_trace_enabled = _read_bool(source, "LCS_DEBUG_TRACE_ENABLED", False)
+    guest_full_access = _read_bool(source, "LCS_GUEST_FULL_ACCESS", False)
     threadpool_size = _read_int(
         source,
         "LCS_THREADPOOL_SIZE",
@@ -249,6 +251,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         bruteforce_block_ms=bruteforce_block_ms,
         debug_trace_enabled=debug_trace_enabled,
         threadpool_size=threadpool_size,
+        guest_full_access=guest_full_access,
         features=features,
     )
 

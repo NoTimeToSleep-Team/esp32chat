@@ -50,7 +50,10 @@ def _auth_service(request: Request) -> AuthService:
 
 def _registration_service(request: Request) -> RegistrationService:
     data_layer = request.app.state.data_layer
-    return RegistrationService(db_path=data_layer.database_path)
+    return RegistrationService(
+        db_path=data_layer.database_path,
+        guest_full_access=request.app.state.settings.guest_full_access,
+    )
 
 
 def _bruteforce_guard(request: Request) -> BruteForceGuard:
@@ -330,6 +333,16 @@ def guest_login(payload: GuestRequest, request: Request) -> dict[str, object]:
                 "message": exc.message,
             },
         ) from exc
+
+    # Demo guests with full user rights need common-chat membership too;
+    # regular read-only guests are skipped inside ensure_common_chat_membership.
+    if result.user.role.value != "guest":
+        try:
+            ChatService(request.app.state.data_layer.database_path).ensure_common_chat_membership(
+                user_id=result.user.user_id
+            )
+        except Exception:
+            pass
 
     return _auth_result_payload(result)
 
